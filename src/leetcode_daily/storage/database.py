@@ -198,6 +198,30 @@ class LocalDatabase:
         row = self._conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
         return str(row["value"]) if row else None
 
+    @staticmethod
+    def completion_ack_key(username: str, ist_date: date, target_count: int) -> str:
+        return f"completion_ack:{username.strip().lower()}:{ist_date.isoformat()}:{target_count}"
+
+    def is_completion_acknowledged(
+        self, username: str, ist_date: date, target_count: int
+    ) -> bool:
+        """Return True if the one-time completion event for (user, date, target) was sent."""
+        key = self.completion_ack_key(username, ist_date, target_count)
+        return self.get_state(key) is not None
+
+    def acknowledge_completion(
+        self,
+        username: str,
+        ist_date: date,
+        target_count: int,
+        *,
+        occurred_at_utc: datetime | None = None,
+    ) -> None:
+        """Persist idempotent acknowledgement of a completion notification in SQLite."""
+        key = self.completion_ack_key(username, ist_date, target_count)
+        ts = (occurred_at_utc or datetime.now(UTC)).astimezone(UTC).isoformat()
+        self.set_state(key, ts)
+
     # --- Submissions & daily records ---
 
     def record_verified_submission(

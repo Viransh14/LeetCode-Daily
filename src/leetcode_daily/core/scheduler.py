@@ -50,7 +50,7 @@ class ReminderStateMachine:
         self._current_day: date | None = initial_day
         self._overdue_from_date: date | None = overdue_from_date
         self._reminder_was_visible: bool = overdue_from_date is not None
-        self._completed_notified_days: set[date] = set()
+        self._completed_notified_keys: set[tuple[str, date, int]] = set()
         self._snoozed_until_utc: datetime | None = None
         self._startup_checked_for_day: date | None = None
         self._history_saturated: bool = False
@@ -80,7 +80,6 @@ class ReminderStateMachine:
         self._successful_check_days = set(successful_check_days)
         self._overdue_from_date = None
         self._reminder_was_visible = False
-        self._completed_notified_days.clear()
         self._snoozed_until_utc = None
         self._history_saturated = False
         self._oldest_covered_date = None
@@ -201,10 +200,15 @@ class ReminderStateMachine:
 
         # Completed for today
         if self._is_completed(today):
-            just_completed = today not in self._completed_notified_days and (
+            ack_key = (
+                self.settings.username.strip().lower(),
+                today,
+                self.settings.daily_target,
+            )
+            just_completed = ack_key not in self._completed_notified_keys and (
                 self._reminder_was_visible or self._overdue_from_date is not None
             )
-            self._completed_notified_days.add(today)
+            self._completed_notified_keys.add(ack_key)
             self._reminder_was_visible = False
             self._overdue_from_date = None
             self._snoozed_until_utc = None

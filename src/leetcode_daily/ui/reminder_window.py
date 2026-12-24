@@ -54,6 +54,7 @@ class ReminderWindow(QWidget):
         self._reduced_motion = reduced_motion
         self._mode = ReminderMode.HIDDEN_BEFORE_TIME
         self._allow_close = False
+        self._manual_preview = False
         self._placed = False
         self._drag_offset: QPoint | None = None
 
@@ -237,6 +238,13 @@ class ReminderWindow(QWidget):
         self._check_btn.setEnabled(not busy)
         self._check_btn.setText("Checking..." if busy else "Check Now")
 
+    @property
+    def is_manual_preview(self) -> bool:
+        return self._manual_preview
+
+    def set_manual_preview(self, active: bool) -> None:
+        self._manual_preview = bool(active)
+
     def stop_animations(self) -> None:
         stop_widget_animations(self)
         stop_widget_animations(self._progress_bar)
@@ -405,18 +413,25 @@ class ReminderWindow(QWidget):
             w.style().polish(w)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        # Never allow ordinary close to permanently dismiss a pending reminder
-        if not self._allow_close and self._mode in {
-            ReminderMode.PENDING,
-            ReminderMode.OVERDUE,
-            ReminderMode.VERIFICATION_UNAVAILABLE,
-        }:
+        # Never allow ordinary close to permanently dismiss a genuinely pending reminder.
+        # Completed, pre-22:00, snoozed, and manual preview windows always close cleanly.
+        if (
+            not self._allow_close
+            and not self._manual_preview
+            and self._mode
+            in {
+                ReminderMode.PENDING,
+                ReminderMode.OVERDUE,
+                ReminderMode.VERIFICATION_UNAVAILABLE,
+            }
+        ):
             event.ignore()
             shake_widget_subtle(
                 self,
                 reduced_motion=should_reduce_motion(self._reduced_motion),
             )
             return
+        self._manual_preview = False
         self.stop_animations()
         if not self._allow_close:
             self.closed_by_user.emit()

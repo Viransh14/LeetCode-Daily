@@ -100,7 +100,6 @@ class AppController(QObject):
         )
         self._last_heartbeat_wall_utc: datetime = self._clock.now_utc()
         self._last_decision: SchedulerDecision | None = None
-        self._manual_show_requested: bool = False
         self._reminder_logged_visible: bool = False
         self._pending_startup_dialog: bool = False
         self._shutting_down: bool = False
@@ -431,35 +430,54 @@ class AppController(QObject):
         )
 
         if decision.just_completed:
-            self._manual_show_requested = False
-            self._reminder_logged_visible = False
-            is_manual = (
-                self._last_verified_submission is not None
-                and self._last_verified_submission.source == "manual_import"
-            )
-            self._db.record_reminder_event(
-                ist_date=today,
-                event_type="completed_imported" if is_manual else "completed_verified",
-                detail=(
-                    self._last_verified_submission.title
-                    if self._last_verified_submission
-                    else "accepted"
-                ),
-                occurred_at_utc=self._clock.now_utc(),
-            )
-            if self._last_verified_submission is not None:
-                prefix = "Imported" if is_manual else "Accepted"
-                title = f"{prefix}: {self._last_verified_submission.title}"
-            else:
-                title = "Daily Goal Completed!"
-            self._tray.notify(APP_NAME, f"{title} ({today_count}/{self._settings.daily_target})")
-            if self._reminder.isVisible():
-                self._dismiss_timer.start(self._dismiss_delay_ms)
-        elif decision.should_show_reminder or self._manual_show_requested:
             self._dismiss_timer.stop()
+            self._reminder.set_manual_preview(False)
+            self._reminder_logged_visible = False
+            already_acked = self._db.is_completion_acknowledged(
+                self._settings.username,
+                today,
+                self._settings.daily_target,
+            )
+            if not already_acked:
+                self._db.acknowledge_completion(
+                    self._settings.username,
+                    today,
+                    self._settings.daily_target,
+                    occurred_at_utc=self._clock.now_utc(),
+                )
+                is_manual = (
+                    self._last_verified_submission is not None
+                    and self._last_verified_submission.source == "manual_import"
+                )
+                self._db.record_reminder_event(
+                    ist_date=today,
+                    event_type="completed_imported" if is_manual else "completed_verified",
+                    detail=(
+                        self._last_verified_submission.title
+                        if self._last_verified_submission
+                        else "accepted"
+                    ),
+                    occurred_at_utc=self._clock.now_utc(),
+                )
+                if self._last_verified_submission is not None:
+                    prefix = "Imported" if is_manual else "Accepted"
+                    title = f"{prefix}: {self._last_verified_submission.title}"
+                else:
+                    title = "Daily Goal Completed!"
+                self._tray.notify(
+                    APP_NAME,
+                    f"{title} ({today_count}/{self._settings.daily_target})",
+                )
+                if self._reminder.isVisible():
+                    self._dismiss_timer.start(self._dismiss_delay_ms)
+            elif self._reminder.isVisible() and not self._reminder.is_manual_preview:
+                self._reminder.hide_with_motion()
+        elif decision.should_show_reminder:
+            self._dismiss_timer.stop()
+            self._reminder.set_manual_preview(False)
             saved_pos = self._db.load_window_position()
             self._reminder.show_with_motion(saved_pos)
-            if decision.should_show_reminder and not self._reminder_logged_visible:
+            if not self._reminder_logged_visible:
                 self._reminder_logged_visible = True
                 self._db.record_reminder_event(
                     ist_date=today,
@@ -468,9 +486,14 @@ class AppController(QObject):
                     occurred_at_utc=self._clock.now_utc(),
                 )
         else:
-            self._dismiss_timer.stop()
+            # Never automatically show or reopen when completed / before 22:00 / snoozed.
+            # If the user explicitly opened a manual preview, leave it alone until they close it.
             self._reminder_logged_visible = False
-            if self._reminder.isVisible() and not self._manual_show_requested:
+            if (
+                self._reminder.isVisible()
+                and not self._reminder.is_manual_preview
+                and not self._dismiss_timer.isActive()
+            ):
                 self._reminder.hide_with_motion()
 
         if self._dashboard.isVisible():
@@ -519,12 +542,15 @@ class AppController(QObject):
 
     @Slot()
     def _on_preview_closed(self) -> None:
-        self._manual_show_requested = False
+        # Cancel any pending completion auto-hide timer so a closed popup stays permanently closed
+        self._dismiss_timer.stop()
+        self._reminder.set_manual_preview(False)
 
     @Slot()
     def force_show_reminder(self) -> None:
-        """Preview the reminder popup without mutating completion records."""
-        self._manual_show_requested = True
+        """Open a one-time manual preview without mutating automatic scheduling or DB state."""
+        self._dismiss_timer.stop()
+        self._reminder.set_manual_preview(True)
         saved_pos = self._db.load_window_position()
         self._reminder.place_safely(saved_pos)
         self._reminder.show_with_motion(saved_pos)

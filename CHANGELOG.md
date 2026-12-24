@@ -19,6 +19,13 @@
 - Fixed `QPropertyAnimation` lifecycle (`DeleteWhenStopped`), shake origin restoration on drag, and fade-out cancellation on re-show.
 - Hardened `VerificationRunner` thread reservation/shutdown safety, `QLockFile` single-instance election, `QPixmap.save()` error checking, and single DB close on exit.
 
+### Fixed (Critical — Repeated Completion Popup)
+- Decoupled manual `Show Reminder` preview from automatic `evaluate_now()` scheduling (removed sticky `_manual_show_requested` flag that caused 30-second popup reopens on completed days).
+- Persisted idempotent completion notification acknowledgements in SQLite `app_state` scoped to `(username, ist_date, daily_target)` so restarts and repeated API responses never replay notifications.
+- Scoped `ReminderStateMachine._completed_notified_keys` to `(username, ist_date, daily_target)` so target increases and account switches behave accurately.
+- Added `manual_preview` close handling on `ReminderWindow` and cancelled pending `_dismiss_timer` on user close.
+- Added 11 regression tests tracking actual Qt `QEvent.Show` counts and widget visibility (`tests/integration/test_popup_suppression.py`).
+
 ### Refined (Targeted Final Pass)
 - Fixed sticky `completed` status when `daily_target` is raised after earlier completion on unfinalized days (`reconcile_daily_target` + upsert status ordering).
 - Allowed late accepted submission evidence to promote previously finalized `MISSED`/`UNAVAILABLE` days to `COMPLETED` (CodeRabbit major finding).

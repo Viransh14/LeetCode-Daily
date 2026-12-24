@@ -81,6 +81,26 @@ All results below were recorded directly from real command executions on Windows
   5. `Show Reminder` preview (`force_show_reminder`) does not mutate `daily_records`, `verified_submissions`, or `emergency_exit_events`, and clears `_manual_show_requested` when closed before 22:00.
   6. Note on live API cap: `ViranshJ14` currently returns 14 accepted submissions even with `limit=50` (below LeetCode's server-side cap of 20).
 
+## 7. Critical Bug Fix — Repeated Completion Popup
+- **Root cause (confirmed from live production SQLite `reminder_events` rows 1–38):**
+  - `AppController.force_show_reminder()` set a sticky `self._manual_show_requested = True` flag that was coupled directly to `evaluate_now()` (`elif decision.should_show_reminder or self._manual_show_requested:`).
+  - Once triggered in the earlier build (`284ff62`, before `closed_by_user` existed), **every 30-second `_heartbeat_timer` tick** re-called `self._reminder.show_with_motion()` and wrote `('reminder_shown', 'completed')` every 30.0 s (38 rows from `07:04:08Z` to `07:22:38Z`), even though today was `2/1 completed` at `12:37 IST`.
+  - Additionally, completion notification acknowledgements (`_completed_notified_days`) lived only in memory rather than persisted per `(username, ist_date, daily_target)` in SQLite.
+- **Fix implemented:**
+  - Deleted `self._manual_show_requested` completely from `services/controller.py`; `evaluate_now()` never calls `show_with_motion()` unless `decision.should_show_reminder` is genuinely `True`.
+  - Added persisted idempotent acknowledgement helpers (`is_completion_acknowledged`, `acknowledge_completion`) in `storage/database.py` keyed by `completion_ack:<lower_username>:<ist_date>:<daily_target>`, and scoped `ReminderStateMachine._completed_notified_keys` to `(username, ist_date, daily_target)`.
+  - Added `manual_preview` state on `ReminderWindow` so manual previews and completed/pre-22:00 popups always close cleanly via `×`, cancel any pending `_dismiss_timer`, and never reopen on ticks or API responses.
+- **Verification:**
+  - **Ruff:** `All checks passed!`
+  - **Automated suite (`offscreen`):** **`83 passed, 1 deselected in 7.02s`** (0 warnings, includes 11 new `QEvent.Show`-counting tests in `tests/integration/test_popup_suppression.py`).
+  - **Live provider smoke test:** **`1 passed, 83 deselected in 2.01s`**.
+  - **Targeted CodeRabbit CLI review (`--uncommitted --include-untracked --fresh`):** `review_completed`, **`0` findings** across all 5 changed files.
+  - **Isolated transition check (temp DB, controlled clock):** `shows=1, notifies=1, events=[('completed_verified', 'Isolated Test Problem'), ('reminder_shown', 'pending')]`.
+  - **Actual Windows live observation (via `Start-ScheduledTask -TaskName "LeetCodeDaily"`):**
+    - `dist\LeetCodeDaily\LeetCodeDaily.exe` and installed exe SHA-256 exact match: `A1F44F8B92BA2487A194837E37A68E8B4118724A00CB3F0C4987CDC7B18C8AE9`.
+    - Observed **`PID 24428`** continuously for **3 min 43 sec** (`13:05:00` → `13:08:43 IST`, 7+ heartbeat cycles): `MainWindowHandle: 0`, `MainWindowTitle: ""`, `RAM_MB: 33 MB` (`Private_MB: 52 MB`, `CPU: 1.75 s`).
+    - `POST_MAX_EVENT_ID: 38` (**0 new `reminder_shown` events**), `POST_SUBS: 14`, `POST_DAILY: 11`, `POST_TODAY: ('2026-12-24', 1, 2, 'completed', 'ok', '2026-12-24T07:35:02.874591+00:00')`, `POST_HEALTH: ('leetcode_graphql', 'ok', ..., 0)`.
+
 ## 5. Post-Approval Installation & Startup Verification
 - **Installed executable:** `C:\Users\viran\AppData\Local\Programs\LeetCodeDaily\LeetCodeDaily.exe`
 - **Start Menu shortcut:** `C:\Users\viran\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\LeetCode Daily.lnk` (verified `True`)
