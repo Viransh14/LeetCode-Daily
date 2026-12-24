@@ -212,16 +212,46 @@ class LocalDatabase:
         """
         ist_day_str = submission.ist_date.isoformat()
         with self._conn:
-            # Avoid double-counting the same LeetCode submission ID across manual/provider sources
+            # Avoid double-counting the same LeetCode submission ID across manual/provider sources.
+            # If a manual import is later confirmed by LeetCode, upgrade its provenance in place.
             existing_same_id = self._conn.execute(
                 """
-                SELECT id FROM verified_submissions
+                SELECT id, source, ist_date FROM verified_submissions
                 WHERE LOWER(username) = LOWER(?) AND submission_id = ?
                 LIMIT 1
                 """,
                 (submission.username, submission.submission_id),
             ).fetchone()
             if existing_same_id is not None:
+                if (
+                    existing_same_id["source"] == "manual_import"
+                    and submission.source == "provider_verified"
+                ):
+                    old_day_str = str(existing_same_id["ist_date"])
+                    self._conn.execute(
+                        """
+                        UPDATE verified_submissions
+                        SET provider = ?, source = ?, title = ?, title_slug = ?,
+                            timestamp_utc = ?, ist_date = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            submission.provider,
+                            submission.source,
+                            submission.title,
+                            submission.title_slug,
+                            submission.timestamp_utc,
+                            ist_day_str,
+                            int(existing_same_id["id"]),
+                        ),
+                    )
+                    if old_day_str != ist_day_str:
+                        self._recount_day_in_tx(
+                            old_day_str, submission.username, target_count
+                        )
+                        self._recount_day_in_tx(
+                            ist_day_str, submission.username, target_count
+                        )
                 return False
 
             cursor = self._conn.execute(
@@ -270,7 +300,8 @@ class LocalDatabase:
                         status = CASE
                             WHEN excluded.completed_count >= excluded.target_count
                             THEN 'completed'
-                            ELSE daily_records.status
+                            WHEN daily_records.finalized = 1 THEN daily_records.status
+                            ELSE 'pending'
                         END,
                         provider_status = 'ok',
                         last_verified_at_utc = excluded.last_verified_at_utc
@@ -286,6 +317,59 @@ class LocalDatabase:
                 )
         return inserted
 
+    def reconcile_daily_target(
+        self,
+        *,
+        ist_date: date,
+        target_count: int,
+        username: str,
+    ) -> DailyRecord:
+        """Recompute an unfinalized day's status against an updated daily target and user."""
+        ist_day_str = ist_date.isoformat()
+        with self._conn:
+            count_row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM verified_submissions "
+                "WHERE ist_date = ? AND LOWER(username) = LOWER(?)",
+                (ist_day_str, username.strip()),
+            ).fetchone()
+            total_for_day = int(count_row["c"]) if count_row else 0
+            existing = self._conn.execute(
+                "SELECT provider_status, last_verified_at_utc, finalized "
+                "FROM daily_records WHERE ist_date = ?",
+                (ist_day_str,),
+            ).fetchone()
+            finalized = int(existing["finalized"]) if existing else 0
+            prov = str(existing["provider_status"]) if existing else ProviderStatus.UNKNOWN.value
+            last_ver = existing["last_verified_at_utc"] if existing else None
+            new_status = (
+                DailyStatus.COMPLETED.value
+                if total_for_day >= target_count
+                else DailyStatus.PENDING.value
+            )
+            if existing is not None and finalized == 1:
+                row = self._conn.execute(
+                    "SELECT * FROM daily_records WHERE ist_date = ?", (ist_day_str,)
+                ).fetchone()
+                return self._row_to_daily(row)
+
+            self._conn.execute(
+                """
+                INSERT INTO daily_records (
+                    ist_date, target_count, completed_count, status,
+                    provider_status, last_verified_at_utc, finalized
+                ) VALUES (?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT(ist_date) DO UPDATE SET
+                    target_count = excluded.target_count,
+                    completed_count = excluded.completed_count,
+                    status = excluded.status
+                """,
+                (ist_day_str, target_count, total_for_day, new_status, prov, last_ver),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM daily_records WHERE ist_date = ?", (ist_day_str,)
+            ).fetchone()
+            return self._row_to_daily(row)
+
     def upsert_daily_record(self, record: DailyRecord) -> None:
         with self._conn:
             self._conn.execute(
@@ -296,9 +380,14 @@ class LocalDatabase:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ist_date) DO UPDATE SET
                     target_count = excluded.target_count,
-                    completed_count = MAX(daily_records.completed_count, excluded.completed_count),
+                    completed_count = CASE
+                        WHEN daily_records.finalized = 1
+                        THEN MAX(daily_records.completed_count, excluded.completed_count)
+                        ELSE excluded.completed_count
+                    END,
                     status = CASE
-                        WHEN daily_records.status = 'completed' THEN 'completed'
+                        WHEN excluded.completed_count >= excluded.target_count THEN 'completed'
+                        WHEN daily_records.finalized = 1 THEN daily_records.status
                         ELSE excluded.status
                     END,
                     provider_status = excluded.provider_status,
@@ -321,6 +410,39 @@ class LocalDatabase:
                     1 if record.finalized else 0,
                 ),
             )
+
+    def _recount_day_in_tx(self, ist_day_str: str, username: str, target_count: int) -> None:
+        count_row = self._conn.execute(
+            "SELECT COUNT(*) AS c FROM verified_submissions "
+            "WHERE ist_date = ? AND LOWER(username) = LOWER(?)",
+            (ist_day_str, username.strip()),
+        ).fetchone()
+        total_for_day = int(count_row["c"]) if count_row else 0
+        now_iso = datetime.now(UTC).isoformat()
+        new_status = (
+            DailyStatus.COMPLETED.value
+            if total_for_day >= target_count
+            else DailyStatus.PENDING.value
+        )
+        self._conn.execute(
+            """
+            INSERT INTO daily_records (
+                ist_date, target_count, completed_count, status,
+                provider_status, last_verified_at_utc, finalized
+            ) VALUES (?, ?, ?, ?, 'ok', ?, 0)
+            ON CONFLICT(ist_date) DO UPDATE SET
+                target_count = excluded.target_count,
+                completed_count = excluded.completed_count,
+                status = CASE
+                    WHEN excluded.completed_count >= excluded.target_count THEN 'completed'
+                    WHEN daily_records.finalized = 1 THEN daily_records.status
+                    ELSE 'pending'
+                END,
+                provider_status = 'ok',
+                last_verified_at_utc = excluded.last_verified_at_utc
+            """,
+            (ist_day_str, target_count, total_for_day, new_status, now_iso),
+        )
 
     def get_daily_record(self, ist_date: date) -> DailyRecord | None:
         row = self._conn.execute(
@@ -385,14 +507,33 @@ class LocalDatabase:
         return [self._row_to_submission(r) for r in rows]
 
     def count_verified_submissions(self, *, username: str | None = None) -> int:
+        """Count submissions independently verified by a LeetCode provider."""
         if username:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS c FROM verified_submissions "
-                "WHERE LOWER(username) = LOWER(?)",
+                "WHERE LOWER(username) = LOWER(?) AND source = 'provider_verified'",
                 (username.strip(),),
             ).fetchone()
         else:
-            row = self._conn.execute("SELECT COUNT(*) AS c FROM verified_submissions").fetchone()
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM verified_submissions "
+                "WHERE source = 'provider_verified'"
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def count_manual_submissions(self, *, username: str | None = None) -> int:
+        """Count user-imported submissions that are not independently verified."""
+        if username:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM verified_submissions "
+                "WHERE LOWER(username) = LOWER(?) AND source = 'manual_import'",
+                (username.strip(),),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM verified_submissions "
+                "WHERE source = 'manual_import'"
+            ).fetchone()
         return int(row["c"]) if row else 0
 
     # --- Events ---

@@ -206,5 +206,6 @@ class DashboardStats(BaseModel):
     unavailable_days: int
     monthly_completion_rate: float
     total_verified_submissions: int
+    total_manual_submissions: int = 0
     has_incomplete_history: bool
     heatmap: list[HeatmapCell]

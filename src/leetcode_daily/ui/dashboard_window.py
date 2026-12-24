@@ -217,9 +217,16 @@ class DashboardWindow(QWidget):
         root.addLayout(mid)
 
         # Recent accepted problems table
-        sub_lbl = QLabel("Recent Verified Accepted Submissions")
+        sub_hdr = QHBoxLayout()
+        sub_lbl = QLabel("Recent Accepted Submissions")
         sub_lbl.setStyleSheet("font-weight: 600;")
-        root.addWidget(sub_lbl)
+        self._manual_note = QLabel("")
+        self._manual_note.setObjectName("Muted")
+        self._manual_note.setVisible(False)
+        sub_hdr.addWidget(sub_lbl)
+        sub_hdr.addStretch(1)
+        sub_hdr.addWidget(self._manual_note)
+        root.addLayout(sub_hdr)
 
         self._sub_table = QTableWidget(0, 4)
         self._sub_table.setHorizontalHeaderLabels(["IST Date", "Time", "Problem", "Source"])
@@ -261,6 +268,13 @@ class DashboardWindow(QWidget):
         self._missed_days.setText(str(stats.missed_days))
         self._monthly_rate.setText(f"{stats.monthly_completion_rate * 100:.0f}%")
         self._total_subs.setText(str(stats.total_verified_submissions))
+        if stats.total_manual_submissions > 0:
+            self._manual_note.setText(
+                f"+{stats.total_manual_submissions} manually imported (not independently verified)"
+            )
+            self._manual_note.setVisible(True)
+        else:
+            self._manual_note.setVisible(False)
         self._unavailable_lbl.setText(
             f"Unavailable days (excluded from missed): {stats.unavailable_days}"
         )
@@ -292,10 +306,15 @@ class DashboardWindow(QWidget):
         self._sub_table.setRowCount(len(recent_submissions))
         for r, s in enumerate(recent_submissions):
             ist_dt = s.submitted_at_ist
+            src_label = (
+                "Verified (LeetCode)"
+                if s.source == "provider_verified"
+                else "Manual Import (unverified)"
+            )
             self._sub_table.setItem(r, 0, QTableWidgetItem(ist_dt.strftime("%Y-%m-%d")))
             self._sub_table.setItem(r, 1, QTableWidgetItem(ist_dt.strftime("%H:%M IST")))
             self._sub_table.setItem(r, 2, QTableWidgetItem(s.title))
-            self._sub_table.setItem(r, 3, QTableWidgetItem(s.source))
+            self._sub_table.setItem(r, 3, QTableWidgetItem(src_label))
 
         self._hist_table.setRowCount(len(daily_records))
         for r, rec in enumerate(daily_records):

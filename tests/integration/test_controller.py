@@ -221,3 +221,92 @@ def test_switching_username_clears_old_account_completion_and_ignores_stale_resu
     assert ctrl.last_decision.mode != ReminderMode.COMPLETED
     ctrl.shutdown()
     db.close()
+
+
+def test_increasing_daily_target_after_completion_reopens_pending_state(qtbot, tmp_path: Path):
+    from leetcode_daily.core.models import AppSettings
+
+    ctrl, db, clock = _make_controller(tmp_path, datetime(2026, 12, 24, 22, 10, 0, tzinfo=IST))
+    qtbot.addWidget(ctrl.reminder_window)
+
+    sub = AcceptedSubmission(
+        provider="fake_provider",
+        submission_id="tgt-1",
+        username="ViranshJ14",
+        title="Two Sum",
+        title_slug="two-sum",
+        timestamp_utc=int(clock.now_utc().timestamp()),
+    )
+    ctrl.on_verification_result(
+        VerificationResult(
+            provider="fake_provider",
+            status=ProviderStatus.OK,
+            checked_at_utc=clock.now_utc(),
+            username="ViranshJ14",
+            submissions=[sub],
+        )
+    )
+    assert ctrl.last_decision.mode == ReminderMode.COMPLETED
+    assert db.get_daily_record(date(2026, 12, 24)).status == DailyStatus.COMPLETED
+
+    # Raise daily_target 1 -> 2
+    ctrl._on_settings_saved(
+        AppSettings(username="ViranshJ14", reminder_time="22:00", daily_target=2)
+    )
+    rec = db.get_daily_record(date(2026, 12, 24))
+    assert rec.target_count == 2
+    assert rec.completed_count == 1
+    assert rec.status == DailyStatus.PENDING
+    assert ctrl.last_decision.mode == ReminderMode.PENDING
+    assert ctrl.reminder_window.isVisible() is True
+    # Ensure previous completion dismiss timer (50ms) was cancelled and stays visible
+    qtbot.wait(80)
+    assert ctrl.reminder_window.isVisible() is True
+    ctrl.shutdown()
+    db.close()
+
+
+def test_show_reminder_preview_does_not_mutate_production_completion_records(qtbot, tmp_path: Path):
+    ctrl, db, _ = _make_controller(tmp_path, datetime(2026, 12, 24, 14, 0, 0, tzinfo=IST))
+    qtbot.addWidget(ctrl.reminder_window)
+    assert db.list_daily_records(limit=None) == []
+    assert db.count_verified_submissions() == 0
+    assert db.count_manual_submissions() == 0
+    assert db.list_emergency_exits() == []
+
+    ctrl.force_show_reminder()
+    assert ctrl.reminder_window.isVisible() is True
+    assert db.list_daily_records(limit=None) == []
+    assert db.count_verified_submissions() == 0
+    assert db.count_manual_submissions() == 0
+    assert db.list_emergency_exits() == []
+
+    # Closing the preview before 22:00 clears manual preview flag so it stays closed
+    ctrl.reminder_window.close()
+    assert ctrl.reminder_window.isVisible() is False
+    ctrl.evaluate_now()
+    assert ctrl.reminder_window.isVisible() is False
+    ctrl.shutdown()
+    db.close()
+
+
+def test_startup_status_runner_emits_off_ui_thread(qtbot, monkeypatch):
+    import threading
+
+    from leetcode_daily.services.startup_worker import StartupStatusRunner
+    from leetcode_daily.windows.startup import StartupStatus
+
+    worker_threads: list[int] = []
+    ui_thread = threading.get_ident()
+
+    def fake_check():
+        worker_threads.append(threading.get_ident())
+        return StartupStatus(registered=True, task_name="LeetCodeDaily", state="Ready")
+
+    runner = StartupStatusRunner(check_fn=fake_check)
+    with qtbot.waitSignal(runner.status_ready, timeout=3000) as blocker:
+        assert runner.trigger() is True
+    status = blocker.args[0]
+    assert status.registered is True
+    assert worker_threads and worker_threads[0] != ui_thread
+    runner.stop()

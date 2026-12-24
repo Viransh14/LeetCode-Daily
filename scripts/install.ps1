@@ -25,7 +25,14 @@ $Running = Get-Process -Name "LeetCodeDaily" -ErrorAction SilentlyContinue
 if ($null -ne $Running) {
     Write-Host "Stopping existing LeetCodeDaily process for upgrade..."
     $Running | Stop-Process -Force
-    Start-Sleep -Milliseconds 600
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline) {
+        if ($null -eq (Get-Process -Name "LeetCodeDaily" -ErrorAction SilentlyContinue)) {
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    Start-Sleep -Milliseconds 800
 }
 
 if (-not (Test-Path $InstallDir)) {

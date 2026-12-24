@@ -33,6 +33,7 @@ from leetcode_daily.ui.animations import (
     fade_out_window,
     shake_widget_subtle,
     should_reduce_motion,
+    stop_widget_animations,
 )
 from leetcode_daily.windows.display import list_qt_screens, resolve_safe_window_position
 from leetcode_daily.windows.icon_gen import build_app_icon, render_app_pixmap
@@ -46,6 +47,7 @@ class ReminderWindow(QWidget):
     dashboard_requested = Signal()
     emergency_exit_requested = Signal()
     position_changed = Signal(object)  # WindowPosition
+    closed_by_user = Signal()
 
     def __init__(self, *, reduced_motion: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -235,8 +237,13 @@ class ReminderWindow(QWidget):
         self._check_btn.setEnabled(not busy)
         self._check_btn.setText("Checking..." if busy else "Check Now")
 
+    def stop_animations(self) -> None:
+        stop_widget_animations(self)
+        stop_widget_animations(self._progress_bar)
+
     def allow_programmatic_close(self) -> None:
         self._allow_close = True
+        self.stop_animations()
 
     def place_safely(self, saved: WindowPosition | None) -> None:
         self.adjustSize()
@@ -259,11 +266,8 @@ class ReminderWindow(QWidget):
             )
         else:
             # Cancel any pending fade-out before raising so the window stays visible
-            pending_fade = getattr(self, "_active_fade_anim", None)
-            if pending_fade is not None:
-                pending_fade.stop()
-                self._active_fade_anim = None  # type: ignore[attr-defined]
-                self.setWindowOpacity(1.0)
+            stop_widget_animations(self)
+            self.setWindowOpacity(1.0)
             self.raise_()
 
     def hide_with_motion(self) -> None:
@@ -317,16 +321,29 @@ class ReminderWindow(QWidget):
 
         # Visual state mapping
         if mode == ReminderMode.COMPLETED:
+            is_manual = (
+                verified_submission is not None
+                and verified_submission.source == "manual_import"
+            )
             self._set_visual_state("success")
-            self._status_badge.setText("VERIFIED")
-            self._status_badge.setObjectName("BadgeSuccess")
-            self._headline.setText("Goal completed!")
-            self._subtitle.setText("Great work. Hiding shortly.")
+            if is_manual:
+                self._status_badge.setText("IMPORTED")
+                self._status_badge.setObjectName("Badge")
+                self._headline.setText("Goal recorded (imported)")
+                self._subtitle.setText(
+                    "Completed via user-imported evidence (not independently verified)."
+                )
+            else:
+                self._status_badge.setText("VERIFIED")
+                self._status_badge.setObjectName("BadgeSuccess")
+                self._headline.setText("Goal completed!")
+                self._subtitle.setText("Great work. Hiding shortly.")
             self._overdue_banner.setVisible(False)
             if verified_submission is not None:
                 t_str = verified_submission.submitted_at_ist.strftime("%H:%M IST")
+                prefix = "Imported:" if is_manual else "✓"
                 self._verified_lbl.setText(
-                    f"✓ {verified_submission.title}  ({t_str})"
+                    f"{prefix} {verified_submission.title}  ({t_str})"
                 )
                 self._verified_lbl.setVisible(True)
             else:
@@ -400,6 +417,9 @@ class ReminderWindow(QWidget):
                 reduced_motion=should_reduce_motion(self._reduced_motion),
             )
             return
+        self.stop_animations()
+        if not self._allow_close:
+            self.closed_by_user.emit()
         super().closeEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802

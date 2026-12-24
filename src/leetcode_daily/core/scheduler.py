@@ -53,6 +53,8 @@ class ReminderStateMachine:
         self._completed_notified_days: set[date] = set()
         self._snoozed_until_utc: datetime | None = None
         self._startup_checked_for_day: date | None = None
+        self._history_saturated: bool = False
+        self._oldest_covered_date: date | None = None
 
     @property
     def current_day(self) -> date | None:
@@ -80,6 +82,18 @@ class ReminderStateMachine:
         self._reminder_was_visible = False
         self._completed_notified_days.clear()
         self._snoozed_until_utc = None
+        self._history_saturated = False
+        self._oldest_covered_date = None
+
+    def record_api_history_coverage(
+        self,
+        *,
+        oldest_submission_ist_date: date | None,
+        saturated: bool,
+    ) -> None:
+        """Track whether the bounded recent-submission API window could hide older completions."""
+        self._history_saturated = bool(saturated)
+        self._oldest_covered_date = oldest_submission_ist_date if saturated else None
 
     def set_completed_count(self, ist_date: date, count: int) -> None:
         self._completed_counts[ist_date] = max(0, count)
@@ -110,6 +124,14 @@ class ReminderStateMachine:
         if count >= self.settings.daily_target:
             status = DailyStatus.COMPLETED
             prov = ProviderStatus.OK
+        elif (
+            self._history_saturated
+            and self._oldest_covered_date is not None
+            and day <= self._oldest_covered_date
+        ):
+            # Bounded API window may have dropped older accepted submissions for this day
+            status = DailyStatus.UNAVAILABLE
+            prov = ProviderStatus.UNAVAILABLE
         elif day in self._successful_check_days:
             status = DailyStatus.MISSED
             prov = ProviderStatus.OK

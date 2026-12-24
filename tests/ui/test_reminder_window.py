@@ -59,3 +59,36 @@ def test_unavailable_state_displays_accurate_copy(qtbot):
     )
     assert win.headline_text == "One problem. Every day."
     assert "unavailable" in win.subtitle_text.lower()
+
+
+def test_manual_import_shown_as_imported_not_verified(qtbot):
+    from datetime import UTC, datetime
+
+    from leetcode_daily.core.models import AcceptedSubmission
+
+    win = ReminderWindow(reduced_motion=True)
+    qtbot.addWidget(win)
+    sub = AcceptedSubmission(
+        provider="manual_import",
+        submission_id="m-42",
+        username="ViranshJ14",
+        title="Valid Sudoku",
+        title_slug="valid-sudoku",
+        timestamp_utc=int(datetime(2026, 12, 24, 16, 0, 0, tzinfo=UTC).timestamp()),
+        source="manual_import",
+    )
+    win.update_state(
+        username="ViranshJ14",
+        ist_date=date(2026, 12, 24),
+        mode=ReminderMode.COMPLETED,
+        completed_count=1,
+        target_count=1,
+        current_streak=1,
+        longest_streak=1,
+        last_check_ist=None,
+        provider_status=ProviderStatus.UNKNOWN,
+        verified_submission=sub,
+    )
+    assert win._status_badge.text() == "IMPORTED"
+    assert "verified" not in win._verified_lbl.text().lower()
+    assert "not independently verified" in win.subtitle_text.lower()

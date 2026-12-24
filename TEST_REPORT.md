@@ -63,9 +63,32 @@ All results below were recorded directly from real command executions on Windows
   - **Real SQLite verification inside frozen exe:** `provider_health = [('leetcode_graphql', 'ok', 0)]`, 11 genuine IST daily records populated from LeetCode's public `recentAcSubmissionList` (`2026-12-24` marked `completed` with 2 verified submissions: `Add Two Numbers`, `Two Sum`).
 - **Sandbox 403 resilience test:** Gracefully transitioned to `unavailable` with `consecutive=1, backoff=30s` and zero crashes.
 
+## 6. Final Targeted Refinement Verification (Post-Review)
+- **Automated suite:** `$env:QT_QPA_PLATFORM="offscreen"; .venv\Scripts\python.exe -m pytest -m "not live" -v` → **`72 passed, 1 deselected in 2.94s`** (0 failures, 0 warnings).
+- **Stability stress test:** 10/10 consecutive runs of `tests/integration/test_controller.py` on `offscreen` passed after refactoring `ui/animations.py` to reuse a single parent-owned `QPropertyAnimation` per property and stopping animations on close.
+- **Live provider smoke test:** `.venv\Scripts\python.exe -m pytest -m live -v` → **`1 passed, 72 deselected in 2.05s`**.
+- **Ruff lint:** `.venv\Scripts\ruff.exe check src tests` → **`All checks passed!`**.
+- **Targeted CodeRabbit CLI review (`--uncommitted --include-untracked --fresh`):** `review_completed` across 13 files (`1` major finding, `3` unverified findings):
+  - **Major fixed:** `storage/database.py` — check `completed_count >= target_count` *before* preserving `finalized = 1` so late accepted evidence promotes `MISSED`/`UNAVAILABLE` finalized days to `COMPLETED`.
+  - **Hardened:** `storage/database.py` — recount both old and new IST dates if a `manual_import` upgraded by `provider_verified` shifts across midnight.
+  - **Hardened:** `services/startup_worker.py` — detach timed-out draining `QThread` safely into module-level `_DRAINING_THREADS` until `finished`.
+  - **Verified:** `tests/integration/test_controller.py` — confirmed cancelled completion dismiss timer stays visible past 50 ms delay after raising `daily_target`.
+- **Additional verified behaviors (automated + simulated):**
+  1. Raising `daily_target` after completion clears sticky `completed` status for unfinalized days (`reconcile_daily_target` + upsert SQL).
+  2. PowerShell `check_startup_status()` executes exclusively via `StartupStatusRunner` off the Qt UI thread.
+  3. Bounded `recentAcSubmissionList` saturation (`len >= 20`) prevents false `MISSED` classification on days `<= oldest_covered_date` (marks `UNAVAILABLE`).
+  4. `manual_import` entries are counted separately from `provider_verified`, labeled `"Manual Import (unverified)"` / `"IMPORTED"` in Dashboard & Reminder, and upgraded in place when later confirmed online.
+  5. `Show Reminder` preview (`force_show_reminder`) does not mutate `daily_records`, `verified_submissions`, or `emergency_exit_events`, and clears `_manual_show_requested` when closed before 22:00.
+  6. Note on live API cap: `ViranshJ14` currently returns 14 accepted submissions even with `limit=50` (below LeetCode's server-side cap of 20).
+
 ## 5. Post-Approval Installation & Startup Verification
 - **Installed executable:** `C:\Users\viran\AppData\Local\Programs\LeetCodeDaily\LeetCodeDaily.exe`
 - **Start Menu shortcut:** `C:\Users\viran\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\LeetCode Daily.lnk` (verified `True`)
 - **Windows Task Scheduler task:** `LeetCodeDaily` (`State: Ready`, `User: viran`, `RunLevel: Limited`, `--tray`) — idempotency verified by running `scripts\install-startup.ps1` twice and confirming clean state with `scripts\check-startup.ps1`.
-- **Live installed process:** `LeetCodeDaily` running silently in tray (`PID 11176`, `96.9 MB` WorkingSet / `52.2 MB` Private).
+- **Post-refinement upgrade verification:**
+  - `dist\LeetCodeDaily\LeetCodeDaily.exe` and `C:\Users\viran\AppData\Local\Programs\LeetCodeDaily\LeetCodeDaily.exe` SHA-256 match verified (`6E521E7A4797A52586E9155EC59F12598549B422C2086AD9DBAA328D1C5B43C6`).
+  - Task Scheduler `LeetCodeDaily` points to `C:\Users\viran\AppData\Local\Programs\LeetCodeDaily\LeetCodeDaily.exe --tray` (`State: Ready`, `RunLevel: Limited`).
+  - SQLite DB preserved identically across upgrade: `settings` unchanged, `verified_submissions = 14`, `daily_records = 11`, `today = ('2026-12-24', 1, 2, 'completed', 'ok')`, `provider_health = ('leetcode_graphql', 'ok', 0)`.
+  - Installed tray process running silently (`PID 36912`, `97.1 MB` WorkingSet / `52.1 MB` Private).
+  - Hardened `scripts\install.ps1` to wait cleanly for process exit before copying files during upgrade.
 - **Bug caught during real PowerShell 5.1 install test:** Replaced UTF-8 em-dash in `scripts\install.ps1` with plain ASCII `-`; verified all 8 PowerShell scripts now have `0` non-ASCII characters.

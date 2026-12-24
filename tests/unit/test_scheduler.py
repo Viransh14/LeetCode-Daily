@@ -196,3 +196,22 @@ def test_unexpired_snooze_preserved_across_midnight_rollover():
     d_expired = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
     assert d_expired.mode == ReminderMode.OVERDUE
     assert d_expired.should_show_reminder is True
+
+
+def test_bounded_history_saturation_prevents_false_missed_day():
+    # Laptop checked Dec 22, then slept until Dec 25; API returned a full saturated
+    # window whose oldest submission is Dec 24 (could have pushed Dec 22/23 off the cap).
+    start = datetime(2026, 12, 22, 10, 0, 0, tzinfo=IST)
+    sm, clock = _make_sm(start)
+    sm.mark_check_result(date(2026, 12, 22), succeeded=True)
+    sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+
+    # Mark bounded API coverage starting Dec 24 only (Dec 22 & 23 unconfirmed)
+    sm.record_api_history_coverage(oldest_submission_ist_date=date(2026, 12, 24), saturated=True)
+
+    clock.set_time(datetime(2026, 12, 25, 10, 0, 0, tzinfo=IST))
+    dec = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+    by_day = {r.ist_date: r.status for r in dec.finalized_days}
+    assert by_day[date(2026, 12, 22)] == DailyStatus.UNAVAILABLE
+    assert by_day[date(2026, 12, 23)] == DailyStatus.UNAVAILABLE
+    assert by_day[date(2026, 12, 24)] == DailyStatus.UNAVAILABLE

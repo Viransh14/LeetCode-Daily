@@ -18,3 +18,12 @@
 - Deduplicated identical `(username, submission_id)` across `manual_import` and `leetcode_graphql`.
 - Fixed `QPropertyAnimation` lifecycle (`DeleteWhenStopped`), shake origin restoration on drag, and fade-out cancellation on re-show.
 - Hardened `VerificationRunner` thread reservation/shutdown safety, `QLockFile` single-instance election, `QPixmap.save()` error checking, and single DB close on exit.
+
+### Refined (Targeted Final Pass)
+- Fixed sticky `completed` status when `daily_target` is raised after earlier completion on unfinalized days (`reconcile_daily_target` + upsert status ordering).
+- Allowed late accepted submission evidence to promote previously finalized `MISSED`/`UNAVAILABLE` days to `COMPLETED` (CodeRabbit major finding).
+- Moved Windows Task Scheduler PowerShell status checks off the Qt UI thread (`services/startup_worker.py`).
+- Guarded midnight rollover against false `MISSED` classification when the bounded `recentAcSubmissionList` API window is saturated.
+- Separated `manual_import` counts and UI labels from independently verified `provider_verified` submissions; upgraded matching imports in place (reconciling both dates if timestamp shifted) when later confirmed online.
+- Ensured `Show Reminder` preview clears cleanly on close before 22:00, stopped duplicate 30s `reminder_shown` audit spam, and confirmed preview never mutates completion records.
+- Refactored `ui/animations.py` to reuse one parent-owned `QPropertyAnimation` per property and stop animations on close, eliminating an intermittent Qt offscreen abort and all `RuntimeWarning` messages.

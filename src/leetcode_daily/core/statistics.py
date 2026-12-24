@@ -17,6 +17,7 @@ def compute_statistics(
     *,
     today: date,
     total_verified_submissions: int,
+    total_manual_submissions: int = 0,
     heatmap_days: int = 84,
 ) -> DashboardStats:
     """Compute streaks, counts, monthly rate, and calendar heatmap honestly."""
@@ -124,6 +125,7 @@ def compute_statistics(
         unavailable_days=unavailable_days,
         monthly_completion_rate=monthly_rate,
         total_verified_submissions=total_verified_submissions,
+        total_manual_submissions=total_manual_submissions,
         has_incomplete_history=has_incomplete_history,
         heatmap=heatmap,
     )

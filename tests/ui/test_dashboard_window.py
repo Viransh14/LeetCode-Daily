@@ -46,3 +46,35 @@ def test_dashboard_renders_honest_stats_and_submissions(qtbot):
     assert win._sub_table.rowCount() == 1
     assert win._hist_table.rowCount() == 1
     assert win._sub_table.item(0, 2).text() == "Add Two Numbers"
+
+
+def test_dashboard_distinguishes_manual_import_from_verified(qtbot):
+    win = DashboardWindow()
+    qtbot.addWidget(win)
+    manual_sub = AcceptedSubmission(
+        provider="manual_import",
+        submission_id="m-1",
+        username="ViranshJ14",
+        title="Imported Problem",
+        title_slug="imported-problem",
+        timestamp_utc=int(datetime(2026, 12, 24, 6, 15, 6, tzinfo=UTC).timestamp()),
+        source="manual_import",
+    )
+    stats = compute_statistics(
+        [],
+        today=date(2026, 12, 24),
+        total_verified_submissions=0,
+        total_manual_submissions=1,
+    )
+    win.refresh(
+        username="ViranshJ14",
+        stats=stats,
+        recent_submissions=[manual_sub],
+        daily_records=[],
+        provider_health=ProviderHealth(provider="leetcode_graphql", status=ProviderStatus.OK),
+        next_reminder_ist=None,
+    )
+    assert win._total_subs.text() == "0"
+    assert "manual" in win._sub_table.item(0, 3).text().lower()
+    assert "unverified" in win._sub_table.item(0, 3).text().lower()
+    assert "1 manually imported" in win._manual_note.text().lower()

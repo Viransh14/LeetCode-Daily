@@ -32,6 +32,7 @@ from leetcode_daily.core.statistics import compute_statistics
 from leetcode_daily.providers.base import SubmissionProvider
 from leetcode_daily.providers.leetcode import BackoffPolicy, LeetCodeGraphQLProvider
 from leetcode_daily.providers.manual import load_manual_evidence_file
+from leetcode_daily.services.startup_worker import StartupStatusRunner
 from leetcode_daily.services.verifier import VerificationRunner
 from leetcode_daily.storage.database import LocalDatabase
 from leetcode_daily.ui.dashboard_window import DashboardWindow
@@ -39,7 +40,7 @@ from leetcode_daily.ui.reminder_window import ReminderWindow
 from leetcode_daily.ui.settings_dialog import SettingsDialog
 from leetcode_daily.ui.theme import build_stylesheet
 from leetcode_daily.ui.tray import AppSystemTray
-from leetcode_daily.windows.startup import check_startup_status
+from leetcode_daily.windows.startup import StartupStatus
 
 logger = logging.getLogger(__name__)
 
@@ -100,13 +101,18 @@ class AppController(QObject):
         self._last_heartbeat_wall_utc: datetime = self._clock.now_utc()
         self._last_decision: SchedulerDecision | None = None
         self._manual_show_requested: bool = False
+        self._reminder_logged_visible: bool = False
+        self._pending_startup_dialog: bool = False
         self._shutting_down: bool = False
         self._on_quit_callback = None
 
-        # Background verifier
+        # Background verifier and startup-status worker (zero UI-thread blocking)
         self._verifier = VerificationRunner(self._provider, parent=self)
         self._verifier.result_ready.connect(self.on_verification_result)
         self._verifier.busy_changed.connect(self._on_busy_changed)
+
+        self._startup_runner = StartupStatusRunner(parent=self)
+        self._startup_runner.status_ready.connect(self._on_startup_status_ready)
 
         # UI components
         self._reminder = ReminderWindow(reduced_motion=self._settings.reduced_motion)
@@ -159,6 +165,7 @@ class AppController(QObject):
         self._reminder.dashboard_requested.connect(self.open_dashboard)
         self._reminder.emergency_exit_requested.connect(self.request_emergency_exit)
         self._reminder.position_changed.connect(self._on_position_changed)
+        self._reminder.closed_by_user.connect(self._on_preview_closed)
 
         self._dashboard.check_now_requested.connect(self.check_now)
         self._dashboard.settings_requested.connect(self.open_settings)
@@ -273,16 +280,25 @@ class AppController(QObject):
 
             target_user = self._settings.username.strip().lower()
             newest_today: AcceptedSubmission | None = None
+            oldest_date_seen = None
             for sub in result.submissions:
                 if sub.username.strip().lower() != target_user:
                     continue
                 if sub.ist_date > today:
                     continue
+                if oldest_date_seen is None or sub.ist_date < oldest_date_seen:
+                    oldest_date_seen = sub.ist_date
                 self._db.record_verified_submission(sub, target_count=self._settings.daily_target)
                 if sub.ist_date == today and (
                     newest_today is None or sub.timestamp_utc > newest_today.timestamp_utc
                 ):
                     newest_today = sub
+
+            # Inform scheduler if the bounded recent-submission list hit its cap (20)
+            self._sm.record_api_history_coverage(
+                oldest_submission_ist_date=oldest_date_seen,
+                saturated=len(result.submissions) >= 20,
+            )
 
             completed_map = self._db.get_completed_counts_map(username=self._settings.username)
             today_count = completed_map.get(today, 0)
@@ -383,6 +399,9 @@ class AppController(QObject):
             total_verified_submissions=self._db.count_verified_submissions(
                 username=self._settings.username
             ),
+            total_manual_submissions=self._db.count_manual_submissions(
+                username=self._settings.username
+            ),
         )
         today_count = self._db.get_completed_counts_map(username=self._settings.username).get(
             today, 0
@@ -413,9 +432,14 @@ class AppController(QObject):
 
         if decision.just_completed:
             self._manual_show_requested = False
+            self._reminder_logged_visible = False
+            is_manual = (
+                self._last_verified_submission is not None
+                and self._last_verified_submission.source == "manual_import"
+            )
             self._db.record_reminder_event(
                 ist_date=today,
-                event_type="completed_verified",
+                event_type="completed_imported" if is_manual else "completed_verified",
                 detail=(
                     self._last_verified_submission.title
                     if self._last_verified_submission
@@ -423,11 +447,11 @@ class AppController(QObject):
                 ),
                 occurred_at_utc=self._clock.now_utc(),
             )
-            title = (
-                f"Accepted: {self._last_verified_submission.title}"
-                if self._last_verified_submission
-                else "Daily Goal Completed!"
-            )
+            if self._last_verified_submission is not None:
+                prefix = "Imported" if is_manual else "Accepted"
+                title = f"{prefix}: {self._last_verified_submission.title}"
+            else:
+                title = "Daily Goal Completed!"
             self._tray.notify(APP_NAME, f"{title} ({today_count}/{self._settings.daily_target})")
             if self._reminder.isVisible():
                 self._dismiss_timer.start(self._dismiss_delay_ms)
@@ -435,14 +459,17 @@ class AppController(QObject):
             self._dismiss_timer.stop()
             saved_pos = self._db.load_window_position()
             self._reminder.show_with_motion(saved_pos)
-            self._db.record_reminder_event(
-                ist_date=today,
-                event_type="reminder_shown",
-                detail=decision.mode.value,
-                occurred_at_utc=self._clock.now_utc(),
-            )
+            if decision.should_show_reminder and not self._reminder_logged_visible:
+                self._reminder_logged_visible = True
+                self._db.record_reminder_event(
+                    ist_date=today,
+                    event_type="reminder_shown",
+                    detail=decision.mode.value,
+                    occurred_at_utc=self._clock.now_utc(),
+                )
         else:
             self._dismiss_timer.stop()
+            self._reminder_logged_visible = False
             if self._reminder.isVisible() and not self._manual_show_requested:
                 self._reminder.hide_with_motion()
 
@@ -464,6 +491,9 @@ class AppController(QObject):
                 records,
                 today=today,
                 total_verified_submissions=self._db.count_verified_submissions(
+                    username=self._settings.username
+                ),
+                total_manual_submissions=self._db.count_manual_submissions(
                     username=self._settings.username
                 ),
             )
@@ -488,7 +518,12 @@ class AppController(QObject):
         self._dashboard.activateWindow()
 
     @Slot()
+    def _on_preview_closed(self) -> None:
+        self._manual_show_requested = False
+
+    @Slot()
     def force_show_reminder(self) -> None:
+        """Preview the reminder popup without mutating completion records."""
         self._manual_show_requested = True
         saved_pos = self._db.load_window_position()
         self._reminder.place_safely(saved_pos)
@@ -496,26 +531,52 @@ class AppController(QObject):
 
     @Slot()
     def open_settings(self) -> None:
-        status = check_startup_status()
-        dlg = SettingsDialog(self._settings, startup_status=status)
+        checking = StartupStatus(registered=False, task_name="LeetCodeDaily", state="Checking...")
+        dlg = SettingsDialog(self._settings, startup_status=checking)
         dlg.settings_saved.connect(self._on_settings_saved)
         dlg.export_csv_requested.connect(self._on_export_csv)
         dlg.export_json_requested.connect(self._on_export_json)
         dlg.import_evidence_requested.connect(self._on_import_evidence)
         dlg.reset_position_requested.connect(self._on_reset_position)
         dlg.emergency_exit_requested.connect(self.request_emergency_exit)
-        dlg.startup_refresh_requested.connect(
-            lambda: dlg.set_startup_status(check_startup_status())
-        )
+        dlg.startup_refresh_requested.connect(self._request_startup_refresh)
         self._settings_dialog = dlg
+        self._request_startup_refresh()
         dlg.exec()
         self._settings_dialog = None
+
+    @Slot()
+    def _request_startup_refresh(self) -> None:
+        if self._settings_dialog is not None:
+            self._settings_dialog.set_startup_status(
+                StartupStatus(registered=False, task_name="LeetCodeDaily", state="Checking...")
+            )
+        self._startup_runner.trigger()
+
+    @Slot(object)
+    def _on_startup_status_ready(self, status: object) -> None:
+        if not isinstance(status, StartupStatus):
+            return
+        if self._settings_dialog is not None:
+            self._settings_dialog.set_startup_status(status)
+        if self._pending_startup_dialog:
+            self._pending_startup_dialog = False
+            msg = (
+                f"Task Name: {status.task_name}\n"
+                f"Registered: {'Yes' if status.registered else 'No'}\n"
+                f"State: {status.state}\n"
+                f"Action: {status.action or '(none)'}"
+            )
+            if status.detail:
+                msg += f"\nDetail: {status.detail}"
+            QMessageBox.information(None, f"{APP_NAME} — Startup Status", msg)
 
     @Slot(object)
     def _on_settings_saved(self, new_settings: object) -> None:
         if not isinstance(new_settings, AppSettings):
             return
         old_username = self._settings.username.strip().lower()
+        old_target = self._settings.daily_target
         self._settings = new_settings
         self._db.save_settings(new_settings)
         self._sm.update_settings(new_settings)
@@ -534,6 +595,15 @@ class AppController(QObject):
                 successful_check_days=set(),
             )
             self.check_now()
+        if (
+            new_settings.daily_target != old_target
+            or new_settings.username.strip().lower() != old_username
+        ):
+            self._db.reconcile_daily_target(
+                ist_date=self._clock.today_ist(),
+                target_count=new_settings.daily_target,
+                username=new_settings.username,
+            )
         self._poll_timer.setInterval(new_settings.verification_interval_seconds * 1000)
         self._apply_theme(new_settings.theme)
         self.evaluate_now(resumed_from_sleep=False)
@@ -577,9 +647,20 @@ class AppController(QObject):
             QMessageBox.warning(None, "Import Failed", str(exc))
             return
         inserted = 0
+        today = self._clock.today_ist()
+        newest_manual: AcceptedSubmission | None = None
         for sub in imported:
             if self._db.record_verified_submission(sub, target_count=self._settings.daily_target):
                 inserted += 1
+                if sub.ist_date == today and (
+                    newest_manual is None or sub.timestamp_utc > newest_manual.timestamp_utc
+                ):
+                    newest_manual = sub
+        if newest_manual is not None and (
+            self._last_verified_submission is None
+            or self._last_verified_submission.source == "manual_import"
+        ):
+            self._last_verified_submission = newest_manual
         completed_map = self._db.get_completed_counts_map(username=self._settings.username)
         for d, cnt in completed_map.items():
             self._sm.set_completed_count(d, cnt)
@@ -587,21 +668,14 @@ class AppController(QObject):
         QMessageBox.information(
             None,
             "Evidence Imported",
-            f"Imported {inserted} new accepted submission(s) from {path.name}.",
+            f"Imported {inserted} new accepted submission(s) from {path.name}.\n"
+            "Imported entries are labeled as unverified manual imports until confirmed online.",
         )
 
     @Slot()
     def _show_startup_status_dialog(self) -> None:
-        st = check_startup_status()
-        msg = (
-            f"Task Name: {st.task_name}\n"
-            f"Registered: {'Yes' if st.registered else 'No'}\n"
-            f"State: {st.state}\n"
-            f"Action: {st.action or '(none)'}"
-        )
-        if st.detail:
-            msg += f"\nDetail: {st.detail}"
-        QMessageBox.information(None, f"{APP_NAME} — Startup Status", msg)
+        self._pending_startup_dialog = True
+        self._startup_runner.trigger()
 
     @Slot()
     def request_emergency_exit(self, *, skip_confirm: bool = False) -> bool:
@@ -645,6 +719,7 @@ class AppController(QObject):
         self._poll_timer.stop()
         self._dismiss_timer.stop()
         self._verifier.stop(timeout_ms=2500)
+        self._startup_runner.stop(timeout_ms=2500)
         self._reminder.allow_programmatic_close()
         self._reminder.close()
         self._dashboard.close()
