@@ -71,7 +71,7 @@ class AppController(QObject):
         self._settings = self._db.load_settings()
         self._backoff = BackoffPolicy(base_seconds=30, max_seconds=600)
 
-        completed_map = self._db.get_completed_counts_map()
+        completed_map = self._db.get_completed_counts_map(username=self._settings.username)
         success_days = self._db.get_successful_check_days()
         self._sm = ReminderStateMachine(
             self._settings,
@@ -79,6 +79,10 @@ class AppController(QObject):
             successful_check_days=success_days,
             initial_day=self._clock.today_ist(),
         )
+
+        self._account_generation = 0
+        self._in_flight_generation: int | None = None
+        self._in_flight_username: str | None = None
 
         stored_health = self._db.load_provider_health(
             getattr(self._provider, "name", "leetcode_graphql")
@@ -223,7 +227,11 @@ class AppController(QObject):
         """Trigger an asynchronous submission verification check."""
         if self._shutting_down:
             return False
-        return self._verifier.trigger(self._settings.username, limit=20)
+        started = self._verifier.trigger(self._settings.username, limit=20)
+        if started:
+            self._in_flight_generation = self._account_generation
+            self._in_flight_username = self._settings.username
+        return started
 
     @Slot(bool)
     def _on_busy_changed(self, busy: bool) -> None:
@@ -233,6 +241,16 @@ class AppController(QObject):
     def on_verification_result(self, result: object) -> None:
         """Process a background VerificationResult on the UI thread."""
         if not isinstance(result, VerificationResult):
+            return
+
+        # Discard stale in-flight responses if the user switched accounts mid-request
+        if (
+            self._in_flight_generation is not None
+            and self._in_flight_generation != self._account_generation
+        ) or (
+            result.username.strip().lower() != self._settings.username.strip().lower()
+        ):
+            logger.info("Ignoring stale verification result for '%s'.", result.username)
             return
 
         now_utc = self._clock.now_utc()
@@ -266,7 +284,7 @@ class AppController(QObject):
                 ):
                     newest_today = sub
 
-            completed_map = self._db.get_completed_counts_map()
+            completed_map = self._db.get_completed_counts_map(username=self._settings.username)
             today_count = completed_map.get(today, 0)
             self._sm.set_completed_count(today, today_count)
             for d, cnt in completed_map.items():
@@ -324,6 +342,7 @@ class AppController(QObject):
         last_ok = (
             self._health.status == ProviderStatus.OK
             and self._health.last_success_at_utc is not None
+            and to_ist_datetime(self._health.last_success_at_utc).date() == today
         )
         decision = self._sm.evaluate(
             now_ist,
@@ -356,14 +375,18 @@ class AppController(QObject):
         if decision.needs_catch_up_check and not self._verifier.is_running:
             self.check_now()
 
-        # Stats for reminder & dashboard
-        records = self._db.list_daily_records(limit=365)
+        # Stats for reminder & dashboard (lifetime records, never capped at 365)
+        records = self._db.list_daily_records(limit=None)
         stats = compute_statistics(
             records,
             today=today,
-            total_verified_submissions=self._db.count_verified_submissions(),
+            total_verified_submissions=self._db.count_verified_submissions(
+                username=self._settings.username
+            ),
         )
-        today_count = self._db.get_completed_counts_map().get(today, 0)
+        today_count = self._db.get_completed_counts_map(username=self._settings.username).get(
+            today, 0
+        )
 
         self._reminder.set_reduced_motion(self._settings.reduced_motion)
         self._reminder.update_state(
@@ -435,19 +458,23 @@ class AppController(QObject):
     def _refresh_dashboard(self, *, stats=None, records=None, next_reminder=None) -> None:
         today = self._clock.today_ist()
         if records is None:
-            records = self._db.list_daily_records(limit=365)
+            records = self._db.list_daily_records(limit=None)
         if stats is None:
             stats = compute_statistics(
                 records,
                 today=today,
-                total_verified_submissions=self._db.count_verified_submissions(),
+                total_verified_submissions=self._db.count_verified_submissions(
+                    username=self._settings.username
+                ),
             )
         if next_reminder is None and self._last_decision is not None:
             next_reminder = self._last_decision.next_reminder_ist
         self._dashboard.refresh(
             username=self._settings.username,
             stats=stats,
-            recent_submissions=self._db.list_recent_submissions(limit=25),
+            recent_submissions=self._db.list_recent_submissions(
+                limit=25, username=self._settings.username
+            ),
             daily_records=records[:30],
             provider_health=self._health,
             next_reminder_ist=next_reminder,
@@ -488,9 +515,25 @@ class AppController(QObject):
     def _on_settings_saved(self, new_settings: object) -> None:
         if not isinstance(new_settings, AppSettings):
             return
+        old_username = self._settings.username.strip().lower()
         self._settings = new_settings
         self._db.save_settings(new_settings)
         self._sm.update_settings(new_settings)
+        if new_settings.username.strip().lower() != old_username:
+            self._account_generation += 1
+            self._last_verified_submission = None
+            self._health = ProviderHealth(
+                provider=getattr(self._provider, "name", "leetcode_graphql"),
+                status=ProviderStatus.UNKNOWN,
+            )
+            self._last_check_ist = None
+            self._sm.replace_evidence(
+                completed_count_for_day=self._db.get_completed_counts_map(
+                    username=new_settings.username
+                ),
+                successful_check_days=set(),
+            )
+            self.check_now()
         self._poll_timer.setInterval(new_settings.verification_interval_seconds * 1000)
         self._apply_theme(new_settings.theme)
         self.evaluate_now(resumed_from_sleep=False)
@@ -537,7 +580,7 @@ class AppController(QObject):
         for sub in imported:
             if self._db.record_verified_submission(sub, target_count=self._settings.daily_target):
                 inserted += 1
-        completed_map = self._db.get_completed_counts_map()
+        completed_map = self._db.get_completed_counts_map(username=self._settings.username)
         for d, cnt in completed_map.items():
             self._sm.set_completed_count(d, cnt)
         self.evaluate_now(resumed_from_sleep=False)

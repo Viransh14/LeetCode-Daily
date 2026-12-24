@@ -175,3 +175,49 @@ def test_restart_preserves_verified_completion(qtbot, tmp_path: Path):
     assert ctrl2.reminder_window.isVisible() is False
     ctrl2.shutdown()
     db2.close()
+
+
+def test_switching_username_clears_old_account_completion_and_ignores_stale_result(
+    qtbot, tmp_path: Path
+):
+    from leetcode_daily.core.models import AppSettings
+
+    ctrl, db, clock = _make_controller(tmp_path, datetime(2026, 12, 24, 22, 10, 0, tzinfo=IST))
+    qtbot.addWidget(ctrl.reminder_window)
+
+    sub_a = AcceptedSubmission(
+        provider="fake_provider",
+        submission_id="a-1",
+        username="ViranshJ14",
+        title="Two Sum",
+        title_slug="two-sum",
+        timestamp_utc=int(clock.now_utc().timestamp()),
+    )
+    ctrl.on_verification_result(
+        VerificationResult(
+            provider="fake_provider",
+            status=ProviderStatus.OK,
+            checked_at_utc=clock.now_utc(),
+            username="ViranshJ14",
+            submissions=[sub_a],
+        )
+    )
+    assert ctrl.last_decision.mode == ReminderMode.COMPLETED
+
+    # Switch to account B with no submissions
+    ctrl._on_settings_saved(AppSettings(username="SecondUser", reminder_time="22:00"))
+    assert ctrl.last_decision.mode != ReminderMode.COMPLETED
+
+    # Late response for old username must be ignored
+    ctrl.on_verification_result(
+        VerificationResult(
+            provider="fake_provider",
+            status=ProviderStatus.OK,
+            checked_at_utc=clock.now_utc(),
+            username="ViranshJ14",
+            submissions=[sub_a],
+        )
+    )
+    assert ctrl.last_decision.mode != ReminderMode.COMPLETED
+    ctrl.shutdown()
+    db.close()

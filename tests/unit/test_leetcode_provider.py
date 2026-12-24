@@ -159,6 +159,42 @@ def test_backoff_policy_increases_exponentially_and_caps():
     assert policy.next_delay_seconds(3) == 120
     assert policy.next_delay_seconds(10) == 600
     assert policy.next_delay_seconds(1, retry_after_seconds=90) == 90
+    # Never shorten a valid server Retry-After header
+    assert policy.next_delay_seconds(1, retry_after_seconds=3600) == 3600
+
+
+@respx.mock
+def test_provider_parses_http_date_retry_after():
+    from datetime import timedelta
+    from email.utils import format_datetime
+
+    future = datetime.now(UTC) + timedelta(minutes=10)
+    respx.post(LEETCODE_GRAPHQL_URL).mock(
+        return_value=httpx.Response(
+            429, headers={"Retry-After": format_datetime(future, usegmt=True)}
+        )
+    )
+    res = LeetCodeGraphQLProvider().fetch_recent_accepted("ViranshJ14")
+    assert res.status == ProviderStatus.RATE_LIMITED
+    assert res.retry_after_seconds is not None and 540 <= res.retry_after_seconds <= 610
+
+
+@respx.mock
+def test_provider_returns_schema_error_on_unparseable_timestamp():
+    payload = _ok_payload(
+        subs=[
+            {
+                "id": "bad-ts",
+                "title": "Two Sum",
+                "titleSlug": "two-sum",
+                "timestamp": "not-a-timestamp",
+            }
+        ]
+    )
+    respx.post(LEETCODE_GRAPHQL_URL).mock(return_value=httpx.Response(200, json=payload))
+    res = LeetCodeGraphQLProvider().fetch_recent_accepted("ViranshJ14")
+    assert res.status == ProviderStatus.SCHEMA_ERROR
+    assert res.submissions == []
 
 
 def test_manual_evidence_import_accepts_valid_and_rejects_non_accepted(tmp_path: Path):

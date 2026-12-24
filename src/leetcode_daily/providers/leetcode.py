@@ -8,8 +8,10 @@ Query: matchedUser + recentAcSubmissionList (accepted-only contract).
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -77,7 +79,7 @@ class BackoffPolicy:
         failures = max(1, consecutive_failures)
         computed = min(self.max_seconds, self.base_seconds * (2 ** (failures - 1)))
         if retry_after_seconds is not None and retry_after_seconds > 0:
-            return min(max(retry_after_seconds, computed), self.max_seconds * 2)
+            return max(retry_after_seconds, computed)
         return computed
 
 
@@ -104,13 +106,21 @@ def filter_qualifying_submissions(
     return qualifying
 
 
-def _parse_retry_after(header_val: str | None) -> int | None:
+def _parse_retry_after(header_val: str | None, *, now_utc: datetime | None = None) -> int | None:
     if not header_val:
         return None
     stripped = header_val.strip()
     if stripped.isdigit():
         return int(stripped)
-    return None
+    try:
+        target = parsedate_to_datetime(stripped)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=UTC)
+        ref = now_utc or datetime.now(UTC)
+        delta = (target - ref).total_seconds()
+        return max(0, int(math.ceil(delta)))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 class LeetCodeGraphQLProvider:
@@ -173,7 +183,9 @@ class LeetCodeGraphQLProvider:
             )
 
         if resp.status_code == 429:
-            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+            retry_after = _parse_retry_after(
+                resp.headers.get("Retry-After"), now_utc=checked_at
+            )
             logger.warning("LeetCode rate limited (HTTP 429, Retry-After=%s)", retry_after)
             return VerificationResult(
                 provider=self.name,
@@ -281,10 +293,12 @@ class LeetCodeGraphQLProvider:
             )
 
         submissions: list[AcceptedSubmission] = []
+        invalid_count = 0
         for item in raw_list:
             try:
                 ts_int = int(item.timestamp)
                 if ts_int <= 0:
+                    invalid_count += 1
                     continue
                 submissions.append(
                     AcceptedSubmission(
@@ -298,8 +312,20 @@ class LeetCodeGraphQLProvider:
                     )
                 )
             except (ValueError, ValidationError):
+                invalid_count += 1
                 logger.warning("Skipping invalid submission entry from provider.")
                 continue
+
+        if invalid_count > 0:
+            return VerificationResult(
+                provider=self.name,
+                status=ProviderStatus.SCHEMA_ERROR,
+                checked_at_utc=checked_at,
+                username=clean_user,
+                error_message=(
+                    f"Provider returned {invalid_count} unparseable submission entry(ies)."
+                ),
+            )
 
         return VerificationResult(
             provider=self.name,

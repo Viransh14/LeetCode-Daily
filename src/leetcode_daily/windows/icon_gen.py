@@ -95,7 +95,8 @@ def generate_asset_icons(assets_dir: Path) -> tuple[Path, Path]:
     png_path = assets_dir / "icon.png"
     ico_path = assets_dir / "icon.ico"
 
-    render_app_pixmap(256).save(str(png_path), "PNG")
+    if not render_app_pixmap(256).save(str(png_path), "PNG"):
+        raise OSError(f"Failed to write icon PNG: {png_path}")
 
     # Build a valid multi-resolution PNG-embedded ICO file with no extra dependencies
     sizes = [16, 24, 32, 48, 64, 128, 256]
@@ -103,7 +104,8 @@ def generate_asset_icons(assets_dir: Path) -> tuple[Path, Path]:
     for sz in sizes:
         buf = QBuffer()
         buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        render_app_pixmap(sz).save(buf, "PNG")
+        if not render_app_pixmap(sz).save(buf, "PNG"):
+            raise OSError(f"Failed to encode {sz}x{sz} icon frame for ICO.")
         images.append((sz, bytes(buf.data())))
 
     header = struct.pack("<HHH", 0, 1, len(images))

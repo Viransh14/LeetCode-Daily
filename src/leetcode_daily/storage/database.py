@@ -212,6 +212,18 @@ class LocalDatabase:
         """
         ist_day_str = submission.ist_date.isoformat()
         with self._conn:
+            # Avoid double-counting the same LeetCode submission ID across manual/provider sources
+            existing_same_id = self._conn.execute(
+                """
+                SELECT id FROM verified_submissions
+                WHERE LOWER(username) = LOWER(?) AND submission_id = ?
+                LIMIT 1
+                """,
+                (submission.username, submission.submission_id),
+            ).fetchone()
+            if existing_same_id is not None:
+                return False
+
             cursor = self._conn.execute(
                 """
                 INSERT OR IGNORE INTO verified_submissions (
@@ -235,8 +247,9 @@ class LocalDatabase:
 
             if inserted:
                 count_row = self._conn.execute(
-                    "SELECT COUNT(*) AS c FROM verified_submissions WHERE ist_date = ?",
-                    (ist_day_str,),
+                    "SELECT COUNT(*) AS c FROM verified_submissions "
+                    "WHERE ist_date = ? AND LOWER(username) = LOWER(?)",
+                    (ist_day_str, submission.username),
                 ).fetchone()
                 total_for_day = int(count_row["c"]) if count_row else 1
                 new_status = (
@@ -315,16 +328,28 @@ class LocalDatabase:
         ).fetchone()
         return self._row_to_daily(row) if row else None
 
-    def list_daily_records(self, *, limit: int = 365) -> list[DailyRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM daily_records ORDER BY ist_date DESC LIMIT ?", (limit,)
-        ).fetchall()
+    def list_daily_records(self, *, limit: int | None = 365) -> list[DailyRecord]:
+        if limit is None:
+            rows = self._conn.execute(
+                "SELECT * FROM daily_records ORDER BY ist_date DESC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM daily_records ORDER BY ist_date DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [self._row_to_daily(r) for r in rows]
 
-    def get_completed_counts_map(self) -> dict[date, int]:
-        rows = self._conn.execute(
-            "SELECT ist_date, COUNT(*) AS c FROM verified_submissions GROUP BY ist_date"
-        ).fetchall()
+    def get_completed_counts_map(self, *, username: str | None = None) -> dict[date, int]:
+        if username:
+            rows = self._conn.execute(
+                "SELECT ist_date, COUNT(*) AS c FROM verified_submissions "
+                "WHERE LOWER(username) = LOWER(?) GROUP BY ist_date",
+                (username.strip(),),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT ist_date, COUNT(*) AS c FROM verified_submissions GROUP BY ist_date"
+            ).fetchall()
         return {date.fromisoformat(r["ist_date"]): int(r["c"]) for r in rows}
 
     def get_successful_check_days(self) -> set[date]:
@@ -333,19 +358,41 @@ class LocalDatabase:
         ).fetchall()
         return {date.fromisoformat(r["ist_date"]) for r in rows}
 
-    def list_recent_submissions(self, *, limit: int = 25) -> list[AcceptedSubmission]:
-        rows = self._conn.execute(
-            """
-            SELECT * FROM verified_submissions
-            ORDER BY timestamp_utc DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+    def list_recent_submissions(
+        self, *, limit: int | None = 25, username: str | None = None
+    ) -> list[AcceptedSubmission]:
+        if username and limit is None:
+            rows = self._conn.execute(
+                "SELECT * FROM verified_submissions WHERE LOWER(username) = LOWER(?) "
+                "ORDER BY timestamp_utc DESC",
+                (username.strip(),),
+            ).fetchall()
+        elif username:
+            rows = self._conn.execute(
+                "SELECT * FROM verified_submissions WHERE LOWER(username) = LOWER(?) "
+                "ORDER BY timestamp_utc DESC LIMIT ?",
+                (username.strip(), limit),
+            ).fetchall()
+        elif limit is None:
+            rows = self._conn.execute(
+                "SELECT * FROM verified_submissions ORDER BY timestamp_utc DESC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM verified_submissions ORDER BY timestamp_utc DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [self._row_to_submission(r) for r in rows]
 
-    def count_verified_submissions(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) AS c FROM verified_submissions").fetchone()
+    def count_verified_submissions(self, *, username: str | None = None) -> int:
+        if username:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM verified_submissions "
+                "WHERE LOWER(username) = LOWER(?)",
+                (username.strip(),),
+            ).fetchone()
+        else:
+            row = self._conn.execute("SELECT COUNT(*) AS c FROM verified_submissions").fetchone()
         return int(row["c"]) if row else 0
 
     # --- Events ---
@@ -407,10 +454,15 @@ class LocalDatabase:
                 (ist_date.isoformat(), "emergency_exit", reason, ts),
             )
 
-    def list_emergency_exits(self, *, limit: int = 100) -> list[EmergencyExitEvent]:
-        rows = self._conn.execute(
-            "SELECT * FROM emergency_exit_events ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
+    def list_emergency_exits(self, *, limit: int | None = 100) -> list[EmergencyExitEvent]:
+        if limit is None:
+            rows = self._conn.execute(
+                "SELECT * FROM emergency_exit_events ORDER BY id DESC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM emergency_exit_events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [
             EmergencyExitEvent(
                 id=int(r["id"]),
@@ -482,13 +534,13 @@ class LocalDatabase:
             "schema_version": self.schema_version,
             "settings": self.load_settings().model_dump(mode="json"),
             "daily_records": [
-                r.model_dump(mode="json") for r in self.list_daily_records(limit=5000)
+                r.model_dump(mode="json") for r in self.list_daily_records(limit=None)
             ],
             "verified_submissions": [
-                s.model_dump(mode="json") for s in self.list_recent_submissions(limit=5000)
+                s.model_dump(mode="json") for s in self.list_recent_submissions(limit=None)
             ],
             "emergency_exits": [
-                e.model_dump(mode="json") for e in self.list_emergency_exits(limit=1000)
+                e.model_dump(mode="json") for e in self.list_emergency_exits(limit=None)
             ],
         }
         output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -497,7 +549,7 @@ class LocalDatabase:
     def export_csv(self, output_path: Path) -> Path:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        subs = self.list_recent_submissions(limit=5000)
+        subs = self.list_recent_submissions(limit=None)
         with output_path.open("w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(

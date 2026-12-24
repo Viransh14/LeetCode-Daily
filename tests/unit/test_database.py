@@ -120,3 +120,23 @@ def test_schema_migration_preserves_existing_v1_data(tmp_db_path: Path):
     health = db.load_provider_health("leetcode_graphql")
     assert health is not None and health.status == ProviderStatus.OK
     db.close()
+
+
+def test_same_submission_id_across_manual_and_provider_deduplicated(tmp_db_path: Path):
+    db = LocalDatabase(tmp_db_path)
+    ts = datetime(2026, 12, 24, 16, 0, 0, tzinfo=UTC)
+    manual = AcceptedSubmission(
+        provider="manual_import",
+        submission_id="dup-123",
+        username="ViranshJ14",
+        title="Two Sum",
+        title_slug="two-sum",
+        timestamp_utc=int(ts.timestamp()),
+        source="manual_import",
+    )
+    online = _sub("dup-123", "Two Sum", "two-sum", ts)
+    assert db.record_verified_submission(manual, target_count=2) is True
+    assert db.record_verified_submission(online, target_count=2) is False
+    assert db.count_verified_submissions() == 1
+    assert db.get_daily_record(date(2026, 12, 24)).completed_count == 1
+    db.close()

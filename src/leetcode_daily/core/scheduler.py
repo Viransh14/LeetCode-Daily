@@ -67,6 +67,20 @@ class ReminderStateMachine:
         if not settings.snooze_enabled:
             self._snoozed_until_utc = None
 
+    def replace_evidence(
+        self,
+        *,
+        completed_count_for_day: dict[date, int],
+        successful_check_days: set[date],
+    ) -> None:
+        """Replace cached completion counts and check evidence (e.g., on username switch)."""
+        self._completed_counts = dict(completed_count_for_day)
+        self._successful_check_days = set(successful_check_days)
+        self._overdue_from_date = None
+        self._reminder_was_visible = False
+        self._completed_notified_days.clear()
+        self._snoozed_until_utc = None
+
     def set_completed_count(self, ist_date: date, count: int) -> None:
         self._completed_counts[ist_date] = max(0, count)
 
@@ -129,13 +143,15 @@ class ReminderStateMachine:
                 last_uncompleted = cursor
             cursor += timedelta(days=1)
 
-        if self._reminder_was_visible and last_uncompleted is not None:
+        has_active_or_snoozed = (
+            self._reminder_was_visible or self._snoozed_until_utc is not None
+        )
+        if has_active_or_snoozed and last_uncompleted is not None:
             self._overdue_from_date = last_uncompleted
         elif last_uncompleted is None:
             self._overdue_from_date = None
 
         self._current_day = today
-        self._snoozed_until_utc = None
         return finalized
 
     def evaluate(

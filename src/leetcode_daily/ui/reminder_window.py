@@ -258,7 +258,12 @@ class ReminderWindow(QWidget):
                 reduced_motion=should_reduce_motion(self._reduced_motion),
             )
         else:
-            # Ensure it stays on top without grabbing keyboard focus
+            # Cancel any pending fade-out before raising so the window stays visible
+            pending_fade = getattr(self, "_active_fade_anim", None)
+            if pending_fade is not None:
+                pending_fade.stop()
+                self._active_fade_anim = None  # type: ignore[attr-defined]
+                self.setWindowOpacity(1.0)
             self.raise_()
 
     def hide_with_motion(self) -> None:

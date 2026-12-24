@@ -105,8 +105,15 @@ def compute_statistics(
                 )
             )
 
+    has_gap = any(
+        cell.in_history_window and cell.status in {DailyStatus.UNAVAILABLE}
+        for cell in heatmap
+    )
     has_incomplete_history = (
-        first_recorded is None or first_recorded > start or unavailable_days > 0
+        first_recorded is None
+        or first_recorded > start
+        or unavailable_days > 0
+        or has_gap
     )
 
     return DashboardStats(

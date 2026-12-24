@@ -8,9 +8,9 @@ Deliver a complete, tested, packaged, and installable native Windows desktop app
 | Phase | Milestone | Status | Exit Criteria |
 | --- | --- | --- | --- |
 | 1 | Environment, live API validation & docs | Done | `recentAcSubmissionList` verified live for `ViranshJ14`; Context7 docs fetched; architecture & plan committed |
-| 2 | Core models, clock, scheduler, statistics & SQLite persistence (TDD) | In Progress | 100% deterministic tests passing for IST conversion, state machine, midnight rollover, overdue carry-over, streaks, migrations, deduplication, exports |
-| 3 | LeetCode GraphQL provider, manual evidence fallback & async verifier worker | Pending | `respx` mocked tests (timeouts, 429 backoff, malformed JSON, offline, wrong user, old/duplicate AC) + live smoke test passing |
-| 4 | Native PySide6 UI, system tray & purposeful animations | Pending | Reminder popup (always-on-top, non-focus-stealing, draggable, close-guard, multi-monitor safe, success fade), dashboard heatmap, settings, tray menu, `pytest-qt` tests |
-| 5 | Windows integration & PowerShell scripts | Pending | Single-instance guard, `WM_POWERBROADCAST`/time-change listener, Task Scheduler scripts (`install/remove/check-startup.ps1`), icon generator, dev/test/build/install/uninstall scripts |
-| 6 | Full QA, live app inspection, CodeRabbit review & fixes | Pending | All automated tests + ruff clean, real app launch & controlled-time reminder test, CodeRabbit review completed and issues fixed |
-| 7 | PyInstaller packaging, performance measurement & approved install | Pending | Standalone `--onedir` GUI exe tested, CPU/RAM measured, startup registration & install verified (after approval), final documentation & `TEST_REPORT.md` updated |
+| 2 | Core models, clock, scheduler, statistics & SQLite persistence (TDD) | Done | Deterministic tests passing for IST conversion, state machine, midnight rollover, snooze, streaks, migrations, deduplication, exports |
+| 3 | LeetCode GraphQL provider, manual fallback, async verifier worker | Done | `respx` mocked tests (timeouts, 429 Retry-After, HTTP-date, malformed JSON, offline, wrong user, unparseable timestamp) + live smoke test passing |
+| 4 | Native PySide6 UI, theme, animations, system tray | Done | Reminder popup, dashboard heatmap, settings, tray menu, reduced-motion animations, `pytest-qt` tests passing |
+| 5 | Windows integration & PowerShell scripts | Done | Atomic `QLockFile`+`QLocalServer` guard, `WM_POWERBROADCAST`/time-change listener, Task Scheduler scripts, icon generator, build/install/uninstall scripts |
+| 6 | Full verification, CodeRabbit review & fixes | Done | Ruff clean, 63/63 automated + 1/1 live tests passing, CodeRabbit reviewed 32 files and all 11 real findings fixed with regression tests |
+| 7 | PyInstaller packaging, performance measurement & approved install | In Progress | Standalone `--onedir` GUI exe rebuilt; awaiting user approval for per-user install & Task Scheduler registration |

@@ -175,3 +175,24 @@ def test_snooze_temporarily_hides_reminder_only_when_enabled():
     d2 = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
     assert d2.should_show_reminder is True
     assert d2.mode == ReminderMode.PENDING
+
+
+def test_unexpired_snooze_preserved_across_midnight_rollover():
+    now = datetime(2026, 12, 24, 23, 55, 0, tzinfo=IST)
+    sm, clock = _make_sm(now)
+    sm.settings.snooze_enabled = True
+    sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+    sm.snooze_until(datetime(2026, 12, 25, 0, 10, 0, tzinfo=IST))
+    d_snoozed = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+    assert d_snoozed.mode == ReminderMode.SNOOZED
+
+    clock.advance(minutes=6)  # 2026-12-25 00:01 IST (before 00:10 expiry)
+    d_after = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+    assert d_after.mode == ReminderMode.SNOOZED
+    assert d_after.should_show_reminder is False
+    assert d_after.overdue_from_date == date(2026, 12, 24)
+
+    clock.advance(minutes=10)  # 2026-12-25 00:11 IST (after expiry)
+    d_expired = sm.evaluate(clock.now_ist(), provider_status=ProviderStatus.OK, last_check_ok=True)
+    assert d_expired.mode == ReminderMode.OVERDUE
+    assert d_expired.should_show_reminder is True

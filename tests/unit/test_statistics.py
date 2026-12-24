@@ -59,3 +59,17 @@ def test_empty_history_returns_zero_honest_stats():
     assert stats.unavailable_days == 0
     assert stats.monthly_completion_rate == 0.0
     assert stats.has_incomplete_history is True
+
+
+def test_gap_day_within_window_sets_incomplete_history_flag():
+    records = [
+        _rec(date(2026, 12, 22), DailyStatus.COMPLETED),
+        _rec(date(2026, 12, 24), DailyStatus.COMPLETED),
+    ]
+    stats = compute_statistics(
+        records,
+        today=date(2026, 12, 24),
+        total_verified_submissions=2,
+        heatmap_days=3,
+    )
+    assert stats.has_incomplete_history is True

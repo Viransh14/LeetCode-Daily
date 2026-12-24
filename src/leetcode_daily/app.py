@@ -78,10 +78,18 @@ def run_app(
     )
     app.installNativeEventFilter(power_filter)
 
+    closed = {"done": False}
+
+    def _close_db_once() -> None:
+        if not closed["done"]:
+            closed["done"] = True
+            db.close()
+
     def _quit_cleanly() -> None:
         app.removeNativeEventFilter(power_filter)
+        controller.shutdown()
         guard.release()
-        db.close()
+        _close_db_once()
         app.quit()
 
     controller.set_on_quit(_quit_cleanly)
@@ -93,5 +101,5 @@ def run_app(
     )
     exit_code = app.exec()
     guard.release()
-    db.close()
+    _close_db_once()
     return int(exit_code)

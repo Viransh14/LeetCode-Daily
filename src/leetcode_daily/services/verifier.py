@@ -52,14 +52,15 @@ class VerificationRunner(QObject):
         self._provider = provider
         self._thread: QThread | None = None
         self._task: _VerificationTask | None = None
+        self._draining_threads: list[QThread] = []
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.isRunning()
+        return self._thread is not None
 
     def trigger(self, username: str, *, limit: int = 20) -> bool:
-        """Start a background verification if one is not already running."""
-        if self.is_running:
+        """Start a background verification if one is not already active or finalizing."""
+        if self._thread is not None:
             return False
 
         thread = QThread(self)
@@ -90,7 +91,19 @@ class VerificationRunner(QObject):
         self.busy_changed.emit(False)
 
     def stop(self, timeout_ms: int = 3000) -> None:
-        """Gracefully wait for any in-flight verification thread to finish."""
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(timeout_ms)
+        """Gracefully wait for any in-flight verification thread without destroying running ones."""
+        thread = self._thread
+        if thread is None:
+            return
+        thread.quit()
+        if not thread.wait(timeout_ms):
+            logger.warning(
+                "Verification thread still finishing after %dms; retaining ownership until exit.",
+                timeout_ms,
+            )
+            self._draining_threads.append(thread)
+            thread.finished.connect(
+                lambda t=thread: (
+                    self._draining_threads.remove(t) if t in self._draining_threads else None
+                )
+            )
