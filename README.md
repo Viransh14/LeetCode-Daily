@@ -1,5 +1,7 @@
 # LeetCode Daily
 
+[![Download](https://img.shields.io/badge/Download-Windows-orange?style=for-the-badge&logo=windows)](https://github.com/Viransh14/LeetCode-Daily/releases/latest)
+
 A lightweight, native Windows 10/11 desktop reminder and automatic submission verifier for completing **one accepted LeetCode problem every day at 22:00 IST (`Asia/Kolkata`)**.
 
 Built with **Python 3.12**, **PySide6**, **httpx**, **SQLite**, **Pydantic**, **`zoneinfo`/`tzdata`**, **`platformdirs`**, and **PyInstaller** — completely free, local-first, with no LLM, paid API, or cloud backend.
