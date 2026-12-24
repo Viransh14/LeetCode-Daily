@@ -63,7 +63,9 @@ All results below were recorded directly from real command executions on Windows
   - **Real SQLite verification inside frozen exe:** `provider_health = [('leetcode_graphql', 'ok', 0)]`, 11 genuine IST daily records populated from LeetCode's public `recentAcSubmissionList` (`2026-12-24` marked `completed` with 2 verified submissions: `Add Two Numbers`, `Two Sum`).
 - **Sandbox 403 resilience test:** Gracefully transitioned to `unavailable` with `consecutive=1, backoff=30s` and zero crashes.
 
-## 5. Pending Post-Approval Checks
-- Per-user installation to `%LOCALAPPDATA%\Programs\LeetCodeDaily\` (`scripts\install.ps1`).
-- Windows Task Scheduler registration verification (`scripts\check-startup.ps1`, idempotent install/remove check).
-- Uninstall preservation check (`scripts\uninstall.ps1`).
+## 5. Post-Approval Installation & Startup Verification
+- **Installed executable:** `C:\Users\viran\AppData\Local\Programs\LeetCodeDaily\LeetCodeDaily.exe`
+- **Start Menu shortcut:** `C:\Users\viran\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\LeetCode Daily.lnk` (verified `True`)
+- **Windows Task Scheduler task:** `LeetCodeDaily` (`State: Ready`, `User: viran`, `RunLevel: Limited`, `--tray`) — idempotency verified by running `scripts\install-startup.ps1` twice and confirming clean state with `scripts\check-startup.ps1`.
+- **Live installed process:** `LeetCodeDaily` running silently in tray (`PID 11176`, `96.9 MB` WorkingSet / `52.2 MB` Private).
+- **Bug caught during real PowerShell 5.1 install test:** Replaced UTF-8 em-dash in `scripts\install.ps1` with plain ASCII `-`; verified all 8 PowerShell scripts now have `0` non-ASCII characters.

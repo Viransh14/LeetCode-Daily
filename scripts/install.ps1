@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$InstallDir = "",
     [switch]$CreateDesktopShortcut,
     [switch]$SkipStartup,
@@ -45,7 +45,7 @@ $Shortcut = $WshShell.CreateShortcut($StartMenuShortcut)
 $Shortcut.TargetPath = $InstalledExe
 $Shortcut.Arguments = "--dashboard"
 $Shortcut.WorkingDirectory = $InstallDir
-$Shortcut.Description = "LeetCode Daily — Daily coding reminder and verifier"
+$Shortcut.Description = "LeetCode Daily - Daily coding reminder and verifier"
 $Shortcut.IconLocation = "$InstalledExe,0"
 $Shortcut.Save()
 Write-Host "Created Start Menu shortcut: $StartMenuShortcut"
@@ -58,7 +58,7 @@ if ($CreateDesktopShortcut) {
     $DShortcut.TargetPath = $InstalledExe
     $DShortcut.Arguments = "--dashboard"
     $DShortcut.WorkingDirectory = $InstallDir
-    $DShortcut.Description = "LeetCode Daily — Daily coding reminder and verifier"
+    $DShortcut.Description = "LeetCode Daily - Daily coding reminder and verifier"
     $DShortcut.IconLocation = "$InstalledExe,0"
     $DShortcut.Save()
     Write-Host "Created Desktop shortcut: $DesktopShortcut"

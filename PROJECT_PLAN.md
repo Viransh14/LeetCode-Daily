@@ -13,4 +13,4 @@ Deliver a complete, tested, packaged, and installable native Windows desktop app
 | 4 | Native PySide6 UI, theme, animations, system tray | Done | Reminder popup, dashboard heatmap, settings, tray menu, reduced-motion animations, `pytest-qt` tests passing |
 | 5 | Windows integration & PowerShell scripts | Done | Atomic `QLockFile`+`QLocalServer` guard, `WM_POWERBROADCAST`/time-change listener, Task Scheduler scripts, icon generator, build/install/uninstall scripts |
 | 6 | Full verification, CodeRabbit review & fixes | Done | Ruff clean, 63/63 automated + 1/1 live tests passing, CodeRabbit reviewed 32 files and all 11 real findings fixed with regression tests |
-| 7 | PyInstaller packaging, performance measurement & approved install | In Progress | Standalone `--onedir` GUI exe rebuilt; awaiting user approval for per-user install & Task Scheduler registration |
+| 7 | PyInstaller packaging, performance measurement & approved install | Done | Installed to `%LOCALAPPDATA%\Programs\LeetCodeDaily\`, Start Menu shortcut created, Task Scheduler `LeetCodeDaily` verified `Ready` (`RunLevel Limited`), running live in tray (`96.9 MB` RAM, `0 s` idle CPU) |

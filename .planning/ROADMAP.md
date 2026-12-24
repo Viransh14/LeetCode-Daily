@@ -6,4 +6,4 @@
 - [x] Phase 4: Native PySide6 UI, theme, animations, system tray
 - [x] Phase 5: Windows integration (single instance, power/time events, display clamping, Task Scheduler scripts, icon)
 - [x] Phase 6: Full verification suite, live exe test, CodeRabbit review & fixes
-- [ ] Phase 7: Final rebuild verification, approved per-user install & Windows startup registration
+- [x] Phase 7: Final rebuild verification, approved per-user install & Windows startup registration
